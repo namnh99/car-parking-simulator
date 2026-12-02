@@ -14,10 +14,12 @@ export const DEFAULT_ENV: EnvironmentConfig = {
 export const DEFAULT_VEHICLE: VehicleConfig = {
   vehicleLength: 4.2,
   vehicleWidth: 1.8,
-  trackWidth: 1.58,
+  trackWidth: 1.54,
   tyreWidth: 0.22,
   tyreDiameter: 0.62,
+  cornerRadius: 0.2,
   mirrorWidth: 0,
+  mirrorsFolded: false,
   mirrorOffset: 2.3,
   mirrorLength: 0.18,
   wheelbase: 2.6,
@@ -35,18 +37,35 @@ export interface VehiclePreset {
   config: VehicleConfig;
 }
 
+/** Published (or explicitly estimated) figures; the rest is derived below. */
+type PresetSpec = Pick<VehicleConfig,
+  "vehicleLength" | "vehicleWidth" | "wheelbase" | "frontOverhang" | "turningRadius"
+  | "turningRadiusReference" | "steeringRate" | "steeringReturnRate">
+  & Partial<Pick<VehicleConfig, "tyreWidth" | "tyreDiameter">>;
+
 /**
- * One-click vehicle geometries.
- *
- * Compact hatchbacks and crossovers. Unmeasured front overhangs are estimated
- * at 55% of the total
- * overhang (`length - wheelbase`), which is the ratio the Grand i10 actually
- * has (715 / 1305 = 0.548). The Suzuki Swift uses the published ratio of the
- * previous-generation car (820 / 600), whose wheelbase-to-length ratio is
- * almost identical. Adjust "Front overhang" in the panel if you measure yours.
+ * Estimates used where a preset has no published figure. None of these are
+ * measurements of a specific model; replace them in the panel if you measure.
  */
-export const VEHICLE_PRESETS: ReadonlyArray<VehiclePreset> = [
-  // { id: "example", label: "Example 4.2 m", config: DEFAULT_VEHICLE },
+const ESTIMATE = {
+  tyreWidth: 0.22,
+  tyreDiameter: 0.62,
+  /** Tyre outer face sits inside the body side (published tracks are ~1-3 cm narrower per side). */
+  tyreInset: 0.02,
+  /** Unfolded mirrors typically add about 0.2 m to the overall width of a small car. */
+  mirrorSpan: 0.2,
+  /** Plan-view bumper corner rounding of a modern small hatch / crossover. */
+  cornerRadius: 0.2,
+} as const;
+
+/**
+ * Turning-radius conventions. Japanese makers (Toyota, Honda, Suzuki, Mazda)
+ * publish the radius traced by the CENTRE of the outer front tyre contact
+ * patch. Treating it as the tyre edge makes the car turn ~10 cm too tight.
+ * The convention for the VinFast, Hyundai and Kia figures is unconfirmed, so
+ * they keep the conservative outer-tyre reading.
+ */
+const PRESET_SPECS: ReadonlyArray<{ id: string; label: string; config: PresetSpec }> = [
   {
     id: "fadil",
     label: "VinFast Fadil",
@@ -57,6 +76,7 @@ export const VEHICLE_PRESETS: ReadonlyArray<VehiclePreset> = [
       wheelbase: 2.385,
       frontOverhang: 0.71,
       turningRadius: 5.0,
+      turningRadiusReference: "outer-tyre",
       steeringRate: 40,
       steeringReturnRate: 40,
     },
@@ -72,6 +92,7 @@ export const VEHICLE_PRESETS: ReadonlyArray<VehiclePreset> = [
       wheelbase: 2.45,
       frontOverhang: 0.715,
       turningRadius: 4.9,
+      turningRadiusReference: "outer-tyre",
       steeringRate: 40,
       steeringReturnRate: 40,
     },
@@ -80,12 +101,13 @@ export const VEHICLE_PRESETS: ReadonlyArray<VehiclePreset> = [
     id: "wigo",
     label: "Toyota Wigo",
     config: {
-      // 3760 x 1665, wheelbase 2525, min turning radius 4.6 m.
+      // 3760 x 1665, wheelbase 2525, min turning radius 4.6 m (tyre centre).
       vehicleLength: 3.76,
       vehicleWidth: 1.665,
       wheelbase: 2.525,
       frontOverhang: 0.679,
       turningRadius: 4.6,
+      turningRadiusReference: "wheel-centre",
       steeringRate: 40,
       steeringReturnRate: 40,
     },
@@ -100,6 +122,7 @@ export const VEHICLE_PRESETS: ReadonlyArray<VehiclePreset> = [
       wheelbase: 2.405,
       frontOverhang: 0.767,
       turningRadius: 4.6,
+      turningRadiusReference: "wheel-centre",
       steeringRate: 40,
       steeringReturnRate: 40,
     },
@@ -108,12 +131,13 @@ export const VEHICLE_PRESETS: ReadonlyArray<VehiclePreset> = [
     id: "mazda2",
     label: "Mazda2 Sport",
     config: {
-      // 4080 x 1695, wheelbase 2570, min turning radius 4.7 m.
+      // 4080 x 1695, wheelbase 2570, min turning radius 4.7 m (tyre centre).
       vehicleLength: 4.08,
       vehicleWidth: 1.695,
       wheelbase: 2.57,
       frontOverhang: 0.831,
       turningRadius: 4.7,
+      turningRadiusReference: "wheel-centre",
       steeringRate: 40,
       steeringReturnRate: 40,
     },
@@ -122,12 +146,13 @@ export const VEHICLE_PRESETS: ReadonlyArray<VehiclePreset> = [
     id: "swift",
     label: "Suzuki Swift",
     config: {
-      // 3860 x 1735, wheelbase 2450, kerb-to-kerb circle 9600 mm (radius 4.8).
+      // 3860 x 1735, wheelbase 2450, min turning radius 4.8 m (tyre centre).
       vehicleLength: 3.86,
       vehicleWidth: 1.735,
       wheelbase: 2.45,
       frontOverhang: 0.775,
       turningRadius: 4.8,
+      turningRadiusReference: "wheel-centre",
       steeringRate: 40,
       steeringReturnRate: 40,
     },
@@ -141,6 +166,7 @@ export const VEHICLE_PRESETS: ReadonlyArray<VehiclePreset> = [
       wheelbase: 2.4,
       frontOverhang: 0.7,
       turningRadius: 4.7,
+      turningRadiusReference: "outer-tyre",
       steeringRate: 40,
       steeringReturnRate: 40,
     },
@@ -150,13 +176,14 @@ export const VEHICLE_PRESETS: ReadonlyArray<VehiclePreset> = [
     label: "Suzuki Fronx",
     config: {
       // Suzuki Vietnam: https://suzuki.com.vn/cars/fronx
-      // 3995 x 1765 mm, wheelbase 2520 mm, min turning radius 4.8 m.
+      // 3995 x 1765 mm, wheelbase 2520 mm, min turning radius 4.8 m (tyre centre).
       vehicleLength: 3.995,
       vehicleWidth: 1.765,
       wheelbase: 2.52,
       // Estimated at 55% of total overhang, NOT a published measurement.
       frontOverhang: 0.811,
       turningRadius: 4.8,
+      turningRadiusReference: "wheel-centre",
       // Published 195/60 R16: nominal diameter = rim + two sidewalls.
       tyreWidth: 0.195,
       tyreDiameter: 16 * 0.0254 + 2 * 0.195 * 0.60,
@@ -164,28 +191,48 @@ export const VEHICLE_PRESETS: ReadonlyArray<VehiclePreset> = [
       steeringReturnRate: 40,
     },
   },
-].map((preset) => ({
-  ...preset,
-  config: {
-    ...preset.config,
-    // Track and fallback tyres are estimates, NOT verified specifications.
-    trackWidth: preset.config.vehicleWidth - (preset.config.tyreWidth ?? 0.22),
-    tyreWidth: preset.config.tyreWidth ?? 0.22,
-    tyreDiameter: preset.config.tyreDiameter ?? 0.62,
-    mirrorWidth: 0,
-    mirrorOffset: preset.config.wheelbase - 0.3,
-    mirrorLength: 0.18,
-    // Brio's existing spec is explicitly wheel-centre, unlike the other inputs.
-    turningRadiusReference: preset.id === "brio" ? "wheel-centre" as const : "outer-tyre" as const,
-    maxInnerSteeringAngle: 60,
-  },
-}));
+];
+
+/**
+ * One-click vehicle geometries.
+ *
+ * Compact hatchbacks and crossovers. Unmeasured front overhangs are estimated
+ * at 55% of the total overhang (`length - wheelbase`), which is the ratio the
+ * Grand i10 actually has (715 / 1305 = 0.548). Adjust "Front overhang" in the
+ * panel if you measure yours.
+ */
+export const VEHICLE_PRESETS: ReadonlyArray<VehiclePreset> = PRESET_SPECS.map((preset) => {
+  const spec = preset.config;
+  const tyreWidth = spec.tyreWidth ?? ESTIMATE.tyreWidth;
+  return {
+    ...preset,
+    config: {
+      ...spec,
+      tyreWidth,
+      tyreDiameter: spec.tyreDiameter ?? ESTIMATE.tyreDiameter,
+      // Track, mirrors and corners are estimates, NOT verified specifications.
+      trackWidth: spec.vehicleWidth - tyreWidth - 2 * ESTIMATE.tyreInset,
+      cornerRadius: ESTIMATE.cornerRadius,
+      mirrorWidth: spec.vehicleWidth + ESTIMATE.mirrorSpan,
+      mirrorsFolded: false,
+      mirrorOffset: spec.wheelbase - 0.3,
+      mirrorLength: 0.18,
+      maxInnerSteeringAngle: 60,
+    },
+  };
+});
 
 /** Global tuning constants for the prototype. */
 export const SIM = {
-  /** Forward / reverse speed limits (m/s). Kept low so the car is easy to steer. */
-  maxForwardSpeed: 3.5,
+  /**
+   * Forward / reverse speed limits (m/s). About 5 km/h, the idle creep of an
+   * automatic. Speed matters: the faster the car rolls while the wheel turns,
+   * the longer (wider) the transition into the turn.
+   */
+  maxForwardSpeed: 1.5,
   maxReverseSpeed: 1.5,
+  /** Speed (m/s) at which released steering self-centres at its full rate. */
+  selfCentringFullSpeed: 1.5,
   /** Longitudinal accelerations (m/s^2). */
   forwardAccel: 2.4,
   reverseAccel: 1.8,
@@ -199,8 +246,6 @@ export const SIM = {
   /** Fixed physics timestep and frame clamp. */
   physicsDt: 1 / 120,
   maxFrameDt: 0.05,
-  /** Minimum distance between recorded trajectory points (m). */
-  trailMinStep: 0.06,
   /** Camera limits (pixels per metre). */
   minZoom: 4,
   maxZoom: 320,
@@ -269,16 +314,25 @@ export function sanitizeVehicle(input: Partial<VehicleConfig>): VehicleConfig {
   const tyreWidth = clamp(positive(input.tyreWidth ?? fallback.tyreWidth, fallback.tyreWidth, 0.05), 0.05, vehicleWidth - 0.1);
   const mirrorWidth = positive(input.mirrorWidth ?? 0, 0, 0);
   const frontOverhang = clamp(positive(input.frontOverhang ?? fallback.frontOverhang, fallback.frontOverhang, 0), 0, vehicleLength - wheelbase);
+  // Tyres usually sit a little inside the body side; flush is only the upper bound.
+  const defaultTrack = Math.max(vehicleWidth - tyreWidth - 0.04, 0.1);
+  const cornerRadius = clamp(
+    positive(input.cornerRadius ?? fallback.cornerRadius, fallback.cornerRadius, 0),
+    0,
+    Math.min(vehicleWidth, vehicleLength) / 2,
+  );
   const mirrorLength = clamp(positive(input.mirrorLength ?? fallback.mirrorLength, fallback.mirrorLength, 0.01), 0.01, vehicleLength);
 
   return {
     vehicleLength,
     wheelbase,
     vehicleWidth,
-    trackWidth: clamp(positive(input.trackWidth ?? vehicleWidth - tyreWidth, vehicleWidth - tyreWidth, 0.1), 0.1, vehicleWidth - tyreWidth),
+    trackWidth: clamp(positive(input.trackWidth ?? defaultTrack, defaultTrack, 0.1), 0.1, vehicleWidth - tyreWidth),
     tyreWidth,
     tyreDiameter: positive(input.tyreDiameter ?? fallback.tyreDiameter, fallback.tyreDiameter, 0.1),
+    cornerRadius,
     mirrorWidth: mirrorWidth === 0 ? 0 : Math.max(mirrorWidth, vehicleWidth),
+    mirrorsFolded: input.mirrorsFolded === true,
     mirrorOffset: clamp(input.mirrorOffset !== undefined && Number.isFinite(input.mirrorOffset) ? input.mirrorOffset : wheelbase - 0.3,
       -(vehicleLength - wheelbase - frontOverhang) + mirrorLength / 2, wheelbase + frontOverhang - mirrorLength / 2),
     mirrorLength,

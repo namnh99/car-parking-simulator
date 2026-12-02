@@ -57,45 +57,44 @@ export function formatNumber(value: number, decimals = 3): string {
 }
 
 /**
- * Separating Axis Theorem test between an oriented box (the car) and an
- * axis-aligned box (a house wall). Both are convex, so four axes suffice:
- * world X, world Y and the car's two local axes.
+ * Separating Axis Theorem test between a convex polygon (a car body, tyre or
+ * mirror outline) and an axis-aligned box (a wall or kerb). The candidate
+ * axes are world X, world Y and every polygon edge normal. Touching counts as
+ * intersecting, so a car resting against a wall is treated as in contact.
  */
-export function obbIntersectsAabb(
-  centerX: number,
-  centerY: number,
-  halfLength: number,
-  halfWidth: number,
-  angle: number,
-  box: Aabb,
-): boolean {
-  const forwardX = Math.cos(angle);
-  const forwardY = Math.sin(angle);
-  const rightX = -Math.sin(angle);
-  const rightY = Math.cos(angle);
+export function convexIntersectsAabb(polygon: ReadonlyArray<Vec2>, box: Aabb): boolean {
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const p of polygon) {
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
+  }
+  if (maxX < box.minX || minX > box.maxX || maxY < box.minY || minY > box.maxY) return false;
 
   const boxCenterX = (box.minX + box.maxX) / 2;
   const boxCenterY = (box.minY + box.maxY) / 2;
   const boxHalfX = (box.maxX - box.minX) / 2;
   const boxHalfY = (box.maxY - box.minY) / 2;
-
-  const deltaX = boxCenterX - centerX;
-  const deltaY = boxCenterY - centerY;
-
-  const axes: ReadonlyArray<readonly [number, number]> = [
-    [1, 0],
-    [0, 1],
-    [forwardX, forwardY],
-    [rightX, rightY],
-  ];
-
-  for (const [axisX, axisY] of axes) {
-    const distance = Math.abs(deltaX * axisX + deltaY * axisY);
-    const obbRadius =
-      Math.abs(axisX * forwardX + axisY * forwardY) * halfLength +
-      Math.abs(axisX * rightX + axisY * rightY) * halfWidth;
+  for (let i = 0; i < polygon.length; i++) {
+    const a = polygon[i];
+    const b = polygon[(i + 1) % polygon.length];
+    const axisX = a.y - b.y;
+    const axisY = b.x - a.x;
+    if (axisX === 0 && axisY === 0) continue;
+    let low = Infinity;
+    let high = -Infinity;
+    for (const p of polygon) {
+      const projection = p.x * axisX + p.y * axisY;
+      if (projection < low) low = projection;
+      if (projection > high) high = projection;
+    }
+    const boxCenter = boxCenterX * axisX + boxCenterY * axisY;
     const boxRadius = Math.abs(axisX) * boxHalfX + Math.abs(axisY) * boxHalfY;
-    if (distance > obbRadius + boxRadius) return false;
+    if (high < boxCenter - boxRadius || low > boxCenter + boxRadius) return false;
   }
   return true;
 }

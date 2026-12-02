@@ -85,20 +85,60 @@ export interface VehicleShape {
   halfLength: number;
   halfWidth: number;
   heading: number;
+  /** Plan-view corner rounding; zero (or absent) is a sharp rectangle. */
+  cornerRadius?: number;
 }
 
+/** Segments per rounded corner. */
+const CORNER_SEGMENTS = 8;
+
+/**
+ * Convex outline of a shape in world space, wound front-left, front-right,
+ * rear-right, rear-left. Each rounded corner is a polygon whose edges are
+ * TANGENT to the arc, so the outline always contains the true body (it is
+ * never optimistic) and overshoots by at most r(1/cos(pi/32) - 1) ~ 0.5% of r.
+ */
 export function shapeCorners(shape: VehicleShape): Vec2[] {
   const { forward, left } = headingBasis(shape.heading);
-  return [[1, 1], [1, -1], [-1, -1], [-1, 1]].map(([along, across]) => ({
-    x: shape.center.x + along * shape.halfLength * forward.x + across * shape.halfWidth * left.x,
-    y: shape.center.y + along * shape.halfLength * forward.y + across * shape.halfWidth * left.y,
-  }));
+  const at = (along: number, across: number): Vec2 => ({
+    x: shape.center.x + along * forward.x + across * left.x,
+    y: shape.center.y + along * forward.y + across * left.y,
+  });
+  const radius = Math.min(shape.cornerRadius ?? 0, shape.halfLength, shape.halfWidth);
+  const signs = [[1, 1], [1, -1], [-1, -1], [-1, 1]];
+  if (radius <= 0) {
+    return signs.map(([along, across]) => at(along * shape.halfLength, across * shape.halfWidth));
+  }
+  const points: Vec2[] = [];
+  signs.forEach(([along, across], corner) => {
+    const centreAlong = along * (shape.halfLength - radius);
+    const centreAcross = across * (shape.halfWidth - radius);
+    // Each corner sweeps a quarter turn clockwise, starting at 90° for front-left.
+    const start = Math.PI / 2 - (corner * Math.PI) / 2;
+    const step = Math.PI / 2 / CORNER_SEGMENTS;
+    const arcPoint = (angle: number, distance: number): Vec2 =>
+      at(centreAlong + distance * Math.cos(angle), centreAcross + distance * Math.sin(angle));
+    // Tangent points where the straight sides meet the arc ...
+    points.push(arcPoint(start, radius));
+    // ... and the intersections of consecutive tangents in between.
+    for (let i = 0; i < CORNER_SEGMENTS; i++) {
+      points.push(arcPoint(start - (i + 0.5) * step, radius / Math.cos(step / 2)));
+    }
+    points.push(arcPoint(start - Math.PI / 2, radius));
+  });
+  return points;
+}
+
+/** True when unfolded mirrors stick out beyond the body and must be modelled. */
+export function mirrorsDeployed(config: VehicleConfig): boolean {
+  return !config.mirrorsFolded && config.mirrorWidth > config.vehicleWidth;
 }
 
 /** Shared physical footprint for rendering, collisions, clearance and envelopes. */
 export function vehicleShapes(state: VehicleState, config: VehicleConfig): VehicleShape[] {
   const shapes: VehicleShape[] = [{ kind: "body", center: bodyCenter(state, config),
-    halfLength: config.vehicleLength / 2, halfWidth: config.vehicleWidth / 2, heading: state.heading }];
+    halfLength: config.vehicleLength / 2, halfWidth: config.vehicleWidth / 2, heading: state.heading,
+    cornerRadius: config.cornerRadius }];
   const { forward, left } = headingBasis(state.heading);
   const at = (along: number, across: number): Vec2 => ({
     x: state.x + along * forward.x + across * left.x,
@@ -109,7 +149,7 @@ export function vehicleShapes(state: VehicleState, config: VehicleConfig): Vehic
       halfWidth: config.tyreWidth / 2,
       heading: state.heading + (wheel.steered ? wheelSteeringAngle(state.steeringAngle, config, wheel.y) : 0) });
   }
-  if (config.mirrorWidth > config.vehicleWidth) {
+  if (mirrorsDeployed(config)) {
     for (const side of [-1, 1]) {
       shapes.push({ kind: "mirror", center: at(config.mirrorOffset, side * (config.vehicleWidth + config.mirrorWidth) / 4),
         halfLength: config.mirrorLength / 2, halfWidth: (config.mirrorWidth - config.vehicleWidth) / 4, heading: state.heading });
@@ -203,7 +243,9 @@ export interface SteeringInput {
 
 /**
  * Continuous steering: ramps towards the lock while a key is held at
- * `steeringRate`, and self-centres at `steeringReturnRate` when released.
+ * `steeringRate`. When released it self-centres, but only while rolling:
+ * caster return torque needs the tyres turning, so a stopped car keeps its
+ * wheel angle. The return rate scales with speed up to `SIM.selfCentringFullSpeed`.
  */
 export function updateSteering(
   state: VehicleState,
@@ -213,7 +255,8 @@ export function updateSteering(
 ): void {
   const direction = (steering.right ? 1 : 0) - (steering.left ? 1 : 0);
   const target = direction * maxSteeringAngle(config);
-  const rateDeg = direction === 0 ? config.steeringReturnRate : config.steeringRate;
+  const rolling = Math.min(Math.abs(state.speed) / SIM.selfCentringFullSpeed, 1);
+  const rateDeg = direction === 0 ? config.steeringReturnRate * rolling : config.steeringRate;
   const rateRad = (rateDeg * Math.PI) / 180;
   state.steeringAngle = moveToward(state.steeringAngle, target, rateRad * dt);
 }

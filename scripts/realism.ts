@@ -1,8 +1,9 @@
+import type { Vec2 } from "../src/types";
 import { DEFAULT_ENV, DEFAULT_VEHICLE, VEHICLE_PRESETS, sanitizeEnvironment, sanitizeVehicle } from "../src/config";
 import { buildEnvironment } from "../src/environment";
-import { clipToYBand, obbIntersectsAabb } from "../src/math";
+import { clipToYBand, convexIntersectsAabb } from "../src/math";
 import { Simulation } from "../src/simulation";
-import { bodyCenter, integrateMotion, localWheels, maxSteeringAngle, shapeCorners, turningGeometry, updateSteering, vehicleShapes, wheelSteeringAngle } from "../src/vehicle";
+import { bodyCenter, headingBasis, integrateMotion, localWheels, maxSteeringAngle, shapeCorners, turningGeometry, updateSteering, vehicleShapes, wheelSteeringAngle } from "../src/vehicle";
 
 type Check = (name: string, ok: boolean, detail: string) => void;
 const near = (a: number, b: number, tolerance = 1e-9): boolean => Math.abs(a - b) < tolerance;
@@ -20,7 +21,7 @@ function atBodyCenter(sim: Simulation, heading: number, x: number, y: number): v
 
 function touchingWall(sim: Simulation): boolean {
   return vehicleShapes(sim.state, sim.vehicleConfig).some((shape) => sim.env.walls.some(({ box }) =>
-    obbIntersectsAabb(shape.center.x, shape.center.y, shape.halfLength, shape.halfWidth, shape.heading, box)));
+    convexIntersectsAabb(shapeCorners(shape), box)));
 }
 
 export function runRealismChecks(check: Check): void {
@@ -37,7 +38,9 @@ export function runRealismChecks(check: Check): void {
   }
 
   const swift = VEHICLE_PRESETS.find((p) => p.id === "swift")!.config;
-  const sim = new Simulation(DEFAULT_ENV, swift);
+  // Body-width doorway checks: mirrors folded so only the measured body counts.
+  const swiftBody = sanitizeVehicle({ ...swift, mirrorsFolded: true });
+  const sim = new Simulation(DEFAULT_ENV, swiftBody);
   atBodyCenter(sim, 0, 0, sim.env.house.front + DEFAULT_ENV.wallThickness / 2);
   check("sideways vehicle at doorway is NOT clear",
     !sim.garage.fits && touchingWall(sim) && sim.garage.clearanceMode === "at-door" &&
@@ -83,7 +86,7 @@ export function runRealismChecks(check: Check): void {
   for (let i = 0; i < 1200; i++) guard.update(1 / 240, { ...idle, forward: true } as never);
   check("mirror collision guard stops a body that otherwise fits", !guard.garage.parked && !touchingWall(guard) && near(guard.state.speed, 0), "2.8 m mirrors vs 2.6 m door");
 
-  const tyreGuard = new Simulation(DEFAULT_ENV, swift);
+  const tyreGuard = new Simulation(DEFAULT_ENV, swiftBody);
   tyreGuard.state.y = swift.vehicleWidth / 2 + 0.005;
   let tyresClear = true;
   for (let i = 0; i < 120; i++) {
@@ -100,6 +103,73 @@ export function runRealismChecks(check: Check): void {
     "no inverted or unbounded local footprints");
   check("Brio preserves its wheel-centre turning-radius convention",
     VEHICLE_PRESETS.find((p) => p.id === "brio")!.config.turningRadiusReference === "wheel-centre", "existing spec annotation respected");
+
+  // Unfolded preset mirrors widen the doorway footprint; folding removes them.
+  atBodyCenter(sim, Math.PI / 2, 0, sim.env.house.front);
+  const foldedGap = sim.garage.leftClearance;
+  sim.applyVehicleConfig({ ...swiftBody, mirrorsFolded: false });
+  // Put the mirror (not the body centre) in the door slab.
+  const mirrorAheadOfCentre = swift.mirrorOffset - bodyCenter({ x: 0, y: 0, heading: 0, speed: 0, steeringAngle: 0 }, swift).x;
+  atBodyCenter(sim, Math.PI / 2, 0, sim.env.house.front - mirrorAheadOfCentre);
+  check("folding mirrors switches the mirror footprint off",
+    sim.garage.mirrorsEnabled && near(sim.garage.leftClearance, foldedGap - 0.1), `${(foldedGap * 100).toFixed(1)} -> ${(sim.garage.leftClearance * 100).toFixed(1)} cm`);
+
+  // Rounded corners: a body whose sharp corner would clip a wall clears it.
+  const roundedCfg = sanitizeVehicle({ ...swiftBody, cornerRadius: 0.3 });
+  const sharpCfg = sanitizeVehicle({ ...swiftBody, cornerRadius: 0 });
+  const heading = Math.PI / 4;
+  const pose = { x: 0, y: 0, heading, speed: 0, steeringAngle: 0 };
+  const corner = (cfg: typeof roundedCfg) => Math.min(...shapeCorners(vehicleShapes(pose, cfg)[0]).map((p) => p.y));
+  const wall = { minX: -50, maxX: 50, minY: corner(sharpCfg) - 1, maxY: (corner(sharpCfg) + corner(roundedCfg)) / 2 };
+  check("rounded body corners clear a wall a sharp rectangle would hit",
+    convexIntersectsAabb(shapeCorners(vehicleShapes(pose, sharpCfg)[0]), wall) &&
+    !convexIntersectsAabb(shapeCorners(vehicleShapes(pose, roundedCfg)[0]), wall),
+    `corner pulled in ${((corner(roundedCfg) - corner(sharpCfg)) * 100).toFixed(1)} cm at 45°`);
+  {
+    // Sample the TRUE rounded body edge; every sample must lie inside the
+    // outline polygon, and no further than the tangent-polygon bound from it.
+    const shape = vehicleShapes(pose, roundedCfg)[0];
+    const outline = shapeCorners(shape);
+    const edges = outline.map((a, i) => [a, outline[(i + 1) % outline.length]] as const);
+    const cross = (a: Vec2, b: Vec2, p: Vec2) => (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+    const winding = Math.sign(edges.reduce((sum, [a, b]) => sum + a.x * b.y - b.x * a.y, 0));
+    const toSegment = (p: Vec2, a: Vec2, b: Vec2) => {
+      const t = Math.max(0, Math.min(1, ((p.x - a.x) * (b.x - a.x) + (p.y - a.y) * (b.y - a.y)) / ((b.x - a.x) ** 2 + (b.y - a.y) ** 2)));
+      return Math.hypot(p.x - a.x - t * (b.x - a.x), p.y - a.y - t * (b.y - a.y));
+    };
+    const r = roundedCfg.cornerRadius;
+    const hl = shape.halfLength - r;
+    const hw = shape.halfWidth - r;
+    const { forward, left } = headingBasis(heading);
+    let contained = true;
+    let maxGap = 0;
+    for (const [sa, sw] of [[1, 1], [1, -1], [-1, -1], [-1, 1]]) {
+      for (let k = 0; k <= 400; k++) {
+        const theta = (k / 400) * Math.PI / 2;
+        const along = sa * (hl + r * Math.cos(theta));
+        const across = sw * (hw + r * Math.sin(theta));
+        const p = { x: shape.center.x + along * forward.x + across * left.x, y: shape.center.y + along * forward.y + across * left.y };
+        contained &&= edges.every(([a, b]) => cross(a, b, p) * winding >= -1e-12);
+        maxGap = Math.max(maxGap, Math.min(...edges.map(([a, b]) => toSegment(p, a, b))));
+      }
+    }
+    // Tangent polygon: 8 segments per quarter turn, so half-step = pi/32.
+    const bound = r * (1 / Math.cos(Math.PI / 32) - 1);
+    check("rounded outline contains the true body (never optimistic)", contained && maxGap <= bound + 1e-9,
+      `max overshoot ${(maxGap * 1000).toFixed(2)} mm (bound ${(bound * 1000).toFixed(2)} mm)`);
+  }
+  const roundedGeo = turningGeometry(roundedCfg);
+  const sharpGeo = turningGeometry(sharpCfg);
+  check("rounded corners shrink the swept envelope", roundedGeo.wallToWallRadius < sharpGeo.wallToWallRadius - 0.05,
+    `${sharpGeo.wallToWallRadius.toFixed(3)} -> ${roundedGeo.wallToWallRadius.toFixed(3)} m`);
+  const box = { minX: 0, maxX: 1, minY: 0, maxY: 1 };
+  check("polygon SAT matches the box-only answer for an axis-aligned square",
+    convexIntersectsAabb([{ x: 1, y: 1 }, { x: 2, y: 1 }, { x: 2, y: 2 }, { x: 1, y: 2 }], box) &&
+    !convexIntersectsAabb([{ x: 1.01, y: 0 }, { x: 2, y: 0 }, { x: 2, y: 1 }, { x: 1.01, y: 1 }], box) &&
+    // Bounding boxes overlap here; only the diamond's diagonal edge separates it.
+    !convexIntersectsAabb([{ x: 1.6, y: 0.9 }, { x: 2.3, y: 1.6 }, { x: 1.6, y: 2.3 }, { x: 0.9, y: 1.6 }], box) &&
+    convexIntersectsAabb([{ x: 1.4, y: 0.6 }, { x: 2.1, y: 1.3 }, { x: 1.4, y: 2 }, { x: 0.6, y: 1.3 }], box),
+    "touching counts, diagonal gap separates, diagonal overlap collides");
 
   for (const reference of ["wheel-centre", "outer-tyre"] as const) {
     const config = sanitizeVehicle({ ...DEFAULT_VEHICLE, wheelbase: 2.4, trackWidth: 1.4, tyreWidth: 0.2,

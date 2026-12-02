@@ -35,7 +35,7 @@ export interface Environment {
   walls: WallBand[];
   /** World area worth framing by the default camera. */
   bounds: Aabb;
-  /** Convenient starting pose on the road, facing the house. */
+  /** Starting pose past the garage, offset to the far side, facing away (ready to reverse in). */
   start: { x: number; y: number; heading: number };
 }
 
@@ -62,7 +62,12 @@ export function buildEnvironment(config: EnvironmentConfig): Environment {
   const garageLeft = -halfDoor;
   const garageRight = halfDoor;
 
-  const roadHalfLength = Math.max(config.houseWidth / 2 + 11, 11);
+  // The default camera frames this much of the alley either side of the house.
+  const viewHalfLength = Math.max(config.houseWidth / 2 + 11, 11);
+  // A real alley carries on past the neighbouring houses, and drivers often
+  // pull well forward before reversing in. The end kerbs only bound the map,
+  // so keep them far enough away that they never limit a manoeuvre.
+  const roadHalfLength = viewHalfLength + 20;
   const roadLeft = -roadHalfLength;
   const roadRight = roadHalfLength;
 
@@ -100,13 +105,15 @@ export function buildEnvironment(config: EnvironmentConfig): Environment {
   ];
 
   const bounds: Aabb = {
-    minX: Math.min(-roadHalfLength, houseLeft - t) - 2,
-    maxX: Math.max(roadHalfLength, houseRight + t) + 2,
+    minX: Math.min(-viewHalfLength, houseLeft - t) - 2,
+    maxX: Math.max(viewHalfLength, houseRight + t) + 2,
     minY: roadTop - 2,
     maxY: back + t + 2,
   };
 
-  const startX = Math.max(roadHalfLength - 4.5, houseRight + 7.5);
+  // Past the garage on the far side of the road, facing away from it: the
+  // usual set-up for reversing in.
+  const startX = Math.max(viewHalfLength - 4.5, houseRight + 7.5);
   const start = { x: startX, y: roadBottom / 2 - 0.7, heading: 0 };
 
   return {

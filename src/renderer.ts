@@ -2,14 +2,13 @@ import type { Environment } from "./environment";
 import type { Vec2, VehicleConfig, VehicleState } from "./types";
 import type { Camera } from "./camera";
 import type { GarageStatus } from "./simulation";
-import { bodyCorners, headingBasis, localBodyRect, turningGeometry, vehicleShapes } from "./vehicle";
+import { bodyCorners, headingBasis, localBodyRect, mirrorsDeployed, shapeCorners, turningGeometry, vehicleShapes } from "./vehicle";
 import { formatNumber } from "./math";
 
 export interface RenderScene {
   env: Environment;
   vehicleConfig: VehicleConfig;
   vehicle: VehicleState;
-  trail: Vec2[];
   camera: Camera;
   garage: GarageStatus;
 }
@@ -23,8 +22,6 @@ const COLORS = {
   houseFloor: "#252e39",
   wall: "#cbd5e1",
   opening: "#4fd1c5",
-  trail: "rgba(255, 183, 3, 0.9)",
-  trailStart: "#ffb703",
   body: "#4da3ff",
   bodyOutline: "#eaf2ff",
   wheel: "#0d1117",
@@ -85,7 +82,6 @@ export class Renderer {
     this.drawHouse(scene.env);
     this.drawDoorGuides(scene);
     this.drawTurningCircles(scene);
-    this.drawTrail(scene.trail);
     this.drawVehicle(scene.vehicleConfig, scene.vehicle);
     this.drawLabels(scene.env);
     this.drawWidthDimensions(scene);
@@ -307,30 +303,6 @@ export class Renderer {
   }
 
 
-  private drawTrail(trail: Vec2[]): void {
-    if (trail.length < 2) return;
-    const ctx = this.ctx;
-    ctx.save();
-    ctx.strokeStyle = COLORS.trail;
-    ctx.lineWidth = 2.5;
-    ctx.lineJoin = "round";
-    ctx.lineCap = "round";
-    ctx.beginPath();
-    const first = this.worldToScreen(trail[0].x, trail[0].y);
-    ctx.moveTo(first.x, first.y);
-    for (let i = 1; i < trail.length; i += 1) {
-      const p = this.worldToScreen(trail[i].x, trail[i].y);
-      ctx.lineTo(p.x, p.y);
-    }
-    ctx.stroke();
-
-    ctx.fillStyle = COLORS.trailStart;
-    ctx.beginPath();
-    ctx.arc(first.x, first.y, 4, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.restore();
-  }
-
   /**
    * Draw the car in the **rear-axle frame**: canvas `+x` is forward along the
    * heading, canvas `+y` is the vehicle's right.
@@ -344,33 +316,30 @@ export class Renderer {
 
     const halfWidthPx = rect.halfWidth * zoom;
     const frontPx = rect.front * zoom;
-    const rearPx = rect.rear * zoom;
 
-    for (const shape of vehicleShapes(state, config)) {
-      const center = this.worldToScreen(shape.center.x, shape.center.y);
-      const halfLength = shape.halfLength * zoom;
-      const halfWidth = shape.halfWidth * zoom;
-      const outline = Math.min(1.5, halfLength, halfWidth);
+    // Draw the exact outlines used for collision, including rounded corners.
+    const shapes = vehicleShapes(state, config);
+    for (const shape of shapes) {
+      const outline = Math.min(1.5, shape.halfLength * zoom, shape.halfWidth * zoom);
       ctx.save();
-      ctx.translate(center.x, center.y);
-      ctx.rotate(shape.heading);
+      this.traceWorldPolygon(shapeCorners(shape));
       ctx.fillStyle = shape.kind === "tyre" ? COLORS.wheel : COLORS.body;
-      ctx.fillRect(-halfLength, -halfWidth, halfLength * 2, halfWidth * 2);
+      ctx.fill();
       ctx.strokeStyle = shape.kind === "tyre" ? COLORS.wheelOutline : COLORS.bodyOutline;
       ctx.lineWidth = outline;
-      ctx.strokeRect(-halfLength + outline / 2, -halfWidth + outline / 2,
-        halfLength * 2 - outline, halfWidth * 2 - outline);
+      ctx.stroke();
       ctx.restore();
     }
 
     ctx.save();
+    // Decorative details are clipped inside the physical body footprint.
+    const body = shapes.find((shape) => shape.kind === "body");
+    if (body) {
+      this.traceWorldPolygon(shapeCorners(body));
+      ctx.clip();
+    }
     ctx.translate(rear.x, rear.y);
     ctx.rotate(state.heading);
-
-    // Decorative details are clipped inside the physical body footprint.
-    ctx.beginPath();
-    ctx.rect(rearPx, -halfWidthPx, frontPx - rearPx, halfWidthPx * 2);
-    ctx.clip();
 
     // Axle reference lines: rear axle at x = 0, front axle at x = wheelbase.
     const frontAxlePx = config.wheelbase * zoom;
@@ -409,10 +378,22 @@ export class Renderer {
     ctx.fill();
   }
 
+  private traceWorldPolygon(points: ReadonlyArray<Vec2>): void {
+    const ctx = this.ctx;
+    ctx.beginPath();
+    points.forEach((point, index) => {
+      const p = this.worldToScreen(point.x, point.y);
+      if (index === 0) ctx.moveTo(p.x, p.y);
+      else ctx.lineTo(p.x, p.y);
+    });
+    ctx.closePath();
+  }
+
   /** Exact world-space spans with readable screen-space ticks and labels. */
   private drawWidthDimensions(scene: RenderScene): void {
-    const { road } = scene.env;
-    const x = road.left + 0.8;
+    const { road, bounds } = scene.env;
+    // Keep the road dimension inside the default view, not at the far road end.
+    const x = bounds.minX + 2.8;
     this.drawDimension(
       this.worldToScreen(x, road.top), this.worldToScreen(x, road.bottom),
       `Road ${formatNumber(road.bottom - road.top)} m`,
@@ -426,7 +407,7 @@ export class Renderer {
     });
     this.drawDimension(ends[0], ends[1], `Body ${formatNumber(scene.vehicleConfig.vehicleWidth)} m`);
     const { vehicle, vehicleConfig } = scene;
-    if (vehicleConfig.mirrorWidth > vehicleConfig.vehicleWidth) {
+    if (mirrorsDeployed(vehicleConfig)) {
       const { forward, left } = headingBasis(vehicle.heading);
       const points = [-1, 1].map((side) => this.worldToScreen(
         vehicle.x + forward.x * vehicleConfig.mirrorOffset + side * left.x * vehicleConfig.mirrorWidth / 2,

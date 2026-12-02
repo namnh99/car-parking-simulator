@@ -22,8 +22,11 @@ import {
   localWheels,
   maxSteeringAngle,
   rearOverhang,
+  shapeCorners,
   turningGeometry,
   turningRadiusClamped,
+  updateSteering,
+  vehicleShapes,
 } from "../src/vehicle";
 import type { VehicleState } from "../src/types";
 
@@ -51,7 +54,7 @@ const CFG = DEFAULT_VEHICLE;
 check(
   "config includes physical geometry and calibration parameters",
   (Object.keys(CFG) as string[]).sort().join(",") ===
-    "frontOverhang,maxInnerSteeringAngle,mirrorLength,mirrorOffset,mirrorWidth,steeringRate,steeringReturnRate,trackWidth,turningRadius,turningRadiusReference,tyreDiameter,tyreWidth,vehicleLength,vehicleWidth,wheelbase",
+    "cornerRadius,frontOverhang,maxInnerSteeringAngle,mirrorLength,mirrorOffset,mirrorWidth,mirrorsFolded,steeringRate,steeringReturnRate,trackWidth,turningRadius,turningRadiusReference,tyreDiameter,tyreWidth,vehicleLength,vehicleWidth,wheelbase",
   Object.keys(CFG).join(", "),
 );
 
@@ -156,7 +159,7 @@ check(
   for (let i = 0; i < 2000; i += 1) {
     integrateMotion(state, CFG, dt);
     maxErr = Math.max(maxErr, Math.abs(Math.hypot(state.x - centreX, state.y - centreY) - radius));
-    for (const c of bodyCorners(state, CFG)) {
+    for (const c of vehicleShapes(state, CFG).flatMap(shapeCorners)) {
       envelope = Math.max(envelope, Math.hypot(c.x - centreX, c.y - centreY));
     }
   }
@@ -173,17 +176,18 @@ check(
   const dt = 1 / 240;
   const sim = new Simulation(DEFAULT_ENV, CFG);
   check(
-    "vehicle starts to the right of the house, centred on the road",
-    sim.state.x > sim.env.house.right && near(sim.state.y, DEFAULT_ENV.roadWidth / 2, 1e-9),
-    `x ${sim.state.x.toFixed(2)} m, heading ${sim.state.heading.toFixed(2)} rad`,
+    "vehicle starts right of the house, offset to the far side, facing away (ready to reverse in)",
+    sim.state.x > sim.env.house.right && near(sim.state.y, DEFAULT_ENV.roadWidth / 2 - 0.7, 1e-9) && sim.state.heading === 0,
+    `x ${sim.state.x.toFixed(2)} m, y ${sim.state.y.toFixed(2)} m, heading ${sim.state.heading.toFixed(2)} rad`,
   );
   // Test westward dynamics independently of the chosen spawn heading.
   sim.state.heading = Math.PI;
   const startX = sim.state.x;
+  const startY = sim.state.y;
   for (let i = 0; i < 240 * 2; i += 1) sim.update(dt, stub({ forward: true }) as never);
   check(
-    "W accelerates west with no lateral drift",
-    sim.stats().speed > 3.0 && startX - sim.state.x > 3 && near(sim.state.y, DEFAULT_ENV.roadWidth / 2, 1e-9),
+    "W accelerates west to creep speed with no lateral drift",
+    near(sim.stats().speed, 1.5, 1e-9) && startX - sim.state.x > 2 && near(sim.state.y, startY, 1e-9),
     `speed ${sim.stats().speed.toFixed(2)} m/s, travelled ${(sim.state.x - startX).toFixed(2)} m`,
   );
   for (let i = 0; i < 240; i += 1) sim.update(dt, stub({ backward: true }) as never);
@@ -209,7 +213,33 @@ check(
     `${((samples[samples.length - 1] * 180) / Math.PI).toFixed(2)}°`,
   );
   for (let i = 0; i < 240 * 2; i += 1) steerSim.update(dt, stub() as never);
-  check("release self-centres", steerSim.state.steeringAngle === 0, "0");
+  check(
+    "released steering holds while stopped (no caster return at rest)",
+    near(steerSim.state.steeringAngle, lock, 1e-3),
+    `${((steerSim.state.steeringAngle * 180) / Math.PI).toFixed(2)}°`,
+  );
+  const returnStep = (speed: number): number => {
+    const state: VehicleState = { x: 0, y: 0, heading: 0, speed, steeringAngle: 0.5 };
+    updateSteering(state, CFG, { left: false, right: false }, 0.1);
+    return ((0.5 - state.steeringAngle) * 180) / Math.PI / 0.1;
+  };
+  check(
+    "released steering self-centres in proportion to rolling speed",
+    near(returnStep(0), 0, 1e-9) && near(returnStep(-0.75), CFG.steeringReturnRate / 2, 1e-9) &&
+      near(returnStep(1.5), CFG.steeringReturnRate, 1e-9) && near(returnStep(3), CFG.steeringReturnRate, 1e-9),
+    `0 / ${returnStep(-0.75).toFixed(1)} / ${returnStep(1.5).toFixed(1)} deg/s at 0 / 0.75 / 1.5 m/s`,
+  );
+
+  for (const config of [CFG, ...VEHICLE_PRESETS.map((p) => p.config), { ...CFG, vehicleLength: 6, wheelbase: 3.6 }]) {
+    const spawn = new Simulation(DEFAULT_ENV, config);
+    spawn.update(0.5, stub({ steerRight: true }) as never);
+    const nose = spawn.state.x + config.wheelbase + config.frontOverhang;
+    check(
+      "spawn pose is clear of every wall and the alley continues ahead",
+      spawn.state.steeringAngle > 0 && spawn.env.road.right - nose > 10,
+      `${config.vehicleLength} m car, ${(spawn.env.road.right - nose).toFixed(1)} m of road ahead`,
+    );
+  }
 }
 
 // ---------------------------------------------------- 7. barriers + clearance
@@ -305,6 +335,18 @@ check(
       near(fronx.tyreWidth, 0.195, 1e-9) && near(fronx.tyreDiameter, 0.6404, 1e-9),
     "3995 x 1765 mm, wheelbase 2520 mm, radius 4.8 m, 195/60 R16",
   );
+  check(
+    "Japanese-brand radii use the tyre-centre convention",
+    VEHICLE_PRESETS.filter((p) => ["wigo", "brio", "mazda2", "swift", "fronx"].includes(p.id))
+      .every((p) => p.config.turningRadiusReference === "wheel-centre"),
+    "Toyota, Honda, Mazda, Suzuki",
+  );
+  check(
+    "preset tyres sit inside the body side and mirrors are modelled unfolded",
+    VEHICLE_PRESETS.every((p) => p.config.trackWidth + p.config.tyreWidth < p.config.vehicleWidth - 0.03 &&
+      p.config.mirrorWidth > p.config.vehicleWidth && !p.config.mirrorsFolded && p.config.cornerRadius > 0),
+    "estimated 2 cm tyre inset, 0.2 m mirror span, 0.2 m corner radius",
+  );
   const i10 = VEHICLE_PRESETS.find((p) => p.id === "i10")!.config;
   check(
     "Grand i10 uses its published 715/650 mm overhangs",
@@ -345,12 +387,11 @@ check(
 {
   const sim = new Simulation(DEFAULT_ENV, CFG);
   sim.update(0.5, stub({ forward: true }) as never);
-  const before = sim.trail.length;
   sim.resetVehicle();
   check(
-    "reset restores the spawn pose and clears the trail",
-    near(sim.state.x, sim.env.start.x, 1e-9) && sim.trail.length === 0 && sim.state.speed === 0,
-    `trail ${before} -> ${sim.trail.length}`,
+    "reset restores the spawn pose",
+    near(sim.state.x, sim.env.start.x, 1e-9) && sim.state.speed === 0,
+    `x ${sim.state.x.toFixed(2)} m`,
   );
 }
 

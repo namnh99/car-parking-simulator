@@ -43,13 +43,15 @@ const ui = new Ui({
   onVehicleChange: (key, value) => {
     simulation.applyVehicleConfig({ ...simulation.vehicleConfig, [key]: value });
     ui.updateTurning(simulation.vehicleConfig);
-    // A hand edit no longer matches the selected preset.
-    ui.selectPreset(CUSTOM_PRESET_ID);
+    // A hand edit no longer matches the selected preset. Folding the mirrors
+    // is something the driver does, not a different car, so it keeps the preset.
+    if (key !== "mirrorsFolded") ui.selectPreset(CUSTOM_PRESET_ID);
   },
   onPresetChange: (presetId) => {
     const preset = VEHICLE_PRESETS.find((candidate) => candidate.id === presetId);
     if (!preset) return;
-    simulation.applyVehicleConfig(preset.config);
+    // Keep the driver's mirror choice when switching cars.
+    simulation.applyVehicleConfig({ ...preset.config, mirrorsFolded: simulation.vehicleConfig.mirrorsFolded });
     ui.syncInputs(simulation.env.config, simulation.vehicleConfig);
     ui.updateTurning(simulation.vehicleConfig);
     ui.selectPreset(preset.id);
@@ -184,7 +186,6 @@ function frame(now: number): void {
     env: simulation.env,
     vehicleConfig: simulation.vehicleConfig,
     vehicle: simulation.state,
-    trail: simulation.trail,
     camera,
     garage: simulation.garage,
   });

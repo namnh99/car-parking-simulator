@@ -26,13 +26,14 @@ const ENV_FIELDS: ReadonlyArray<keyof EnvironmentConfig> = [
   "wallThickness",
 ];
 
-type NumericVehicleKey = Exclude<keyof VehicleConfig, "turningRadiusReference">;
+type NumericVehicleKey = Exclude<keyof VehicleConfig, "turningRadiusReference" | "mirrorsFolded">;
 const VEHICLE_FIELDS: ReadonlyArray<NumericVehicleKey> = [
   "vehicleLength",
   "vehicleWidth",
   "trackWidth",
   "tyreWidth",
   "tyreDiameter",
+  "cornerRadius",
   "mirrorWidth",
   "mirrorOffset",
   "mirrorLength",
@@ -58,6 +59,7 @@ export class Ui {
   private readonly envInputs: Record<keyof EnvironmentConfig, HTMLInputElement>;
   private readonly vehicleInputs: Record<NumericVehicleKey, HTMLInputElement>;
   private readonly radiusReference = mustGet<HTMLSelectElement>("veh-turningRadiusReference");
+  private readonly mirrorsFolded = mustGet<HTMLInputElement>("veh-mirrorsFolded");
   private readonly clearanceMode = mustGet<HTMLSpanElement>("garage-clearance-mode");
   private readonly followCheckbox = mustGet<HTMLInputElement>("chk-follow");
   private readonly garagePanel = mustGet<HTMLDivElement>("garage-panel");
@@ -118,6 +120,10 @@ export class Ui {
       callbacks.onVehicleChange("turningRadiusReference", this.radiusReference.value === "wheel-centre" ? "wheel-centre" : "outer-tyre");
       callbacks.onCommit();
     });
+    this.mirrorsFolded.addEventListener("change", () => {
+      callbacks.onVehicleChange("mirrorsFolded", this.mirrorsFolded.checked);
+      callbacks.onCommit();
+    });
     mustGet<HTMLButtonElement>("btn-reset").addEventListener("click", () => callbacks.onReset());
     mustGet<HTMLButtonElement>("btn-zoom-in").addEventListener("click", () => callbacks.onZoomIn());
     mustGet<HTMLButtonElement>("btn-zoom-out").addEventListener("click", () => callbacks.onZoomOut());
@@ -142,6 +148,7 @@ export class Ui {
     for (const key of ENV_FIELDS) this.envInputs[key].value = formatNumber(env[key]);
     for (const key of VEHICLE_FIELDS) this.vehicleInputs[key].value = formatNumber(vehicle[key]);
     this.radiusReference.value = vehicle.turningRadiusReference;
+    this.mirrorsFolded.checked = vehicle.mirrorsFolded;
   }
 
   setFollowChecked(follow: boolean): void {
@@ -200,7 +207,7 @@ export class Ui {
 
     this.garageVehicleWidth.textContent = `${formatNumber(status.vehicleWidth)} m`;
     this.garageDoorWidth.textContent = `${formatNumber(status.doorWidth)} m`;
-    this.clearanceMode.textContent = `${status.clearanceMode === "at-door" ? "At doorway" : "Projected footprint"} · ${status.mirrorsEnabled ? "includes mirrors" : "mirrors off"}`;
+    this.clearanceMode.textContent = `${status.clearanceMode === "at-door" ? "At doorway" : "Projected footprint"} · ${status.mirrorsEnabled ? "includes mirrors" : "mirrors folded / not modelled"}`;
     this.garageClearLeft.textContent = formatClearance(status.leftClearance);
     this.garageClearRight.textContent = formatClearance(status.rightClearance);
     this.garageClearLeft.classList.toggle("is-bad", status.leftClearance <= 0);

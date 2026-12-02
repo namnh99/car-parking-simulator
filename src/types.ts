@@ -25,8 +25,15 @@ export interface VehicleConfig {
   trackWidth: number;
   tyreWidth: number;
   tyreDiameter: number;
-  /** Overall width with mirrors; zero disables the unmeasured mirror model. */
+  /**
+   * Plan-view radius of the body corners. Real bumpers are rounded, so a
+   * sharp rectangle overstates the swept corner by several centimetres.
+   */
+  cornerRadius: number;
+  /** Overall width with mirrors unfolded; zero means no mirror model. */
   mirrorWidth: number;
+  /** Folded mirrors sit within the body width and are left out of the footprint. */
+  mirrorsFolded: boolean;
   /** Mirror centre ahead of the rear axle. */
   mirrorOffset: number;
   mirrorLength: number;
@@ -48,7 +55,11 @@ export interface VehicleConfig {
   maxInnerSteeringAngle: number;
   /** How fast the steering turns while a key is held, in degrees per second. */
   steeringRate: number;
-  /** How fast the steering self-centres when released, in degrees per second. */
+  /**
+   * How fast the steering self-centres when released, in degrees per second,
+   * once the car is rolling. Caster return needs the wheels turning, so a
+   * stationary car holds its steering angle like a real one.
+   */
   steeringReturnRate: number;
 }
 

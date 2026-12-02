@@ -8,10 +8,11 @@ import {
   maxSteeringAngle,
   updateSteering,
   updateThrottle,
+  mirrorsDeployed,
   vehicleShapes,
   shapeCorners,
 } from "./vehicle";
-import { clipToYBand, obbIntersectsAabb } from "./math";
+import { clipToYBand, convexIntersectsAabb } from "./math";
 import type { InputManager } from "./input";
 
 export interface GarageStatus {
@@ -31,6 +32,7 @@ export interface GarageStatus {
   fits: boolean;
   /** At the actual door slab, or a conservative full-footprint preview. */
   clearanceMode: "at-door" | "projection";
+  /** False when the mirrors are folded or not modelled (no width given). */
   mirrorsEnabled: boolean;
 }
 
@@ -52,7 +54,6 @@ export class Simulation {
   env: Environment;
   vehicleConfig: VehicleConfig;
   state: VehicleState;
-  trail: Vec2[] = [];
   garage: GarageStatus;
 
   private accumulator = 0;
@@ -81,7 +82,6 @@ export class Simulation {
 
   resetVehicle(): void {
     this.state = createVehicleState(this.env.start);
-    this.trail = [];
     this.accumulator = 0;
     this.garage = this.evaluateGarage();
   }
@@ -133,36 +133,13 @@ export class Simulation {
       this.state.speed = 0;
       return;
     }
-
-    this.recordTrail();
-  }
-
-  private recordTrail(): void {
-    // The trail follows the rear axle, which is the model's reference point.
-    const last = this.trail[this.trail.length - 1];
-    if (last) {
-      const dx = this.state.x - last.x;
-      const dy = this.state.y - last.y;
-      if (dx * dx + dy * dy < SIM.trailMinStep * SIM.trailMinStep) return;
-    }
-    this.trail.push({ x: this.state.x, y: this.state.y });
   }
 
   private collides(): boolean {
     for (const shape of vehicleShapes(this.state, this.vehicleConfig)) {
+      const outline = shapeCorners(shape);
       for (const wall of this.env.walls) {
-        if (
-          obbIntersectsAabb(
-            shape.center.x,
-            shape.center.y,
-            shape.halfLength,
-            shape.halfWidth,
-            shape.heading,
-            wall.box,
-          )
-        ) {
-          return true;
-        }
+        if (convexIntersectsAabb(outline, wall.box)) return true;
       }
     }
     return false;
@@ -207,7 +184,7 @@ export class Simulation {
       rightClearance,
       fits: leftClearance > 0 && rightClearance > 0 && !this.collides(),
       clearanceMode: atDoor.length > 0 ? "at-door" : "projection",
-      mirrorsEnabled: this.vehicleConfig.mirrorWidth > this.vehicleConfig.vehicleWidth,
+      mirrorsEnabled: mirrorsDeployed(this.vehicleConfig),
     };
   }
 }
